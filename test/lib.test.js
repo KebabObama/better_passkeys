@@ -6,6 +6,7 @@ import {
   AuthError, createAssertion, createCredential, findCandidates, parseOrigin, resolveRpId,
 } from '../lib/webauthn.js';
 import { base32Decode, generateCode, parseOtpInput } from '../lib/totp.js';
+import { merge } from '../lib/sync.js';
 import { decryptBackup, encryptBackup } from '../lib/backup.js';
 
 const challenge = b64uEncode(crypto.getRandomValues(new Uint8Array(32)));
@@ -50,7 +51,7 @@ test('registration then assertion produce verifiable WebAuthn data', async () =>
   assert.deepEqual(authData.slice(0, 32), await sha256(new TextEncoder().encode('example.com')));
   assert.equal(authData[32], 0x45);
 
-  const assertion = await createAssertion({ challenge }, origin, false, record);
+  const assertion = await createAssertion({ challenge }, origin, false, record, true);
   const assertionAuth = b64uDecode(assertion.authenticatorData);
   assert.equal(assertionAuth.length, 37);
   assert.equal(assertionAuth[32], 0x05);
@@ -64,6 +65,15 @@ test('registration then assertion produce verifiable WebAuthn data', async () =>
     { name: 'ECDSA', hash: 'SHA-256' }, publicKey, derToRaw(b64uDecode(assertion.signature)), signed,
   );
   assert.equal(valid, true);
+});
+
+test('assertion without explicit confirmation does not claim user verification', async () => {
+  const { record } = await createCredential({
+    rp: { id: 'example.com' }, user: { id: 'AQ', name: 'a' }, challenge,
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+  }, 'https://example.com', 'example.com', false, []);
+  const assertion = await createAssertion({ challenge }, 'https://example.com', false, record);
+  assert.equal(b64uDecode(assertion.authenticatorData)[32], 0x01);
 });
 
 test('registration is refused when the credential already exists or ES256 is unsupported', async () => {
@@ -132,4 +142,30 @@ test('backup round-trips and rejects wrong passwords', async () => {
   const file = await encryptBackup(data, 'correct horse');
   assert.deepEqual(await decryptBackup(file, 'correct horse'), data);
   await assert.rejects(decryptBackup(file, 'wrong'), /Wrong password/);
+});
+
+test('sync merge: newest write wins, deletions propagate, edits after deletion survive', () => {
+  const rec = (id, modified) => ({ credentialId: id, rpId: 'x.com', modified });
+  const a = { items: { 'p:1': rec('1', 10), 'p:2': rec('2', 10) }, deleted: {} };
+  const b = { items: { 'p:1': rec('1', 20), 'p:3': rec('3', 5) }, deleted: { 'p:2': 15 } };
+  const r = merge(a, b, 100);
+  assert.equal(r.items['p:1'].modified, 20);
+  assert.ok(r.items['p:3']);
+  assert.ok(!r.items['p:2']);
+  assert.deepEqual(r.toLocal.removeItems, ['p:2']);
+  assert.equal(r.toLocal.del['p:2'], 15);
+  assert.ok(r.toRemote.set['p:3'] === undefined && r.toRemote.set['p:1'] === undefined);
+
+  const resurrected = merge({ items: { 'p:2': rec('2', 30) }, deleted: {} }, { items: {}, deleted: { 'p:2': 15 } }, 100);
+  assert.ok(resurrected.items['p:2']);
+  assert.deepEqual(resurrected.toRemote.removeTombs, ['p:2']);
+});
+
+test('sync merge is idempotent and expires old tombstones', () => {
+  const state = { items: { 'p:1': { credentialId: '1', modified: 5 } }, deleted: {} };
+  const once = merge(state, state, 100);
+  assert.deepEqual(once.toLocal, { set: {}, del: {}, removeItems: [], removeTombs: [] });
+  assert.deepEqual(once.toRemote, { set: {}, del: {}, removeItems: [], removeTombs: [] });
+  const old = merge({ items: {}, deleted: { 'p:9': 1 } }, { items: {}, deleted: {} }, 1 + 61 * 24 * 3600 * 1000);
+  assert.deepEqual(old.deleted, {});
 });

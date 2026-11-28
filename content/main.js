@@ -49,6 +49,7 @@
       rpId: pk.rpId,
       challenge: encode(pk.challenge),
       allowCredentials: credentialList(pk.allowCredentials),
+      userVerification: pk.userVerification,
     };
   }
 

@@ -109,6 +109,7 @@ async function load() {
   [state.passkeys, state.totp, state.settings] = await Promise.all([
     store.getPasskeys(), store.getTotp(), store.getSettings(),
   ]);
+  state.syncStatus = (await browser.storage.local.get('syncStatus')).syncStatus || null;
 }
 
 async function detectHost() {
@@ -385,6 +386,31 @@ function renderForm() {
 
 /* ───────── Settings & backup ───────── */
 
+function renderSyncStatus(node) {
+  const status = state.syncStatus;
+  if (!state.settings.syncEnabled || !status) { node.textContent = ''; return; }
+  node.className = status.ok ? 'note' : 'note warn';
+  node.textContent = status.ok
+    ? `Synced ${relativeTime(status.at)} · ${status.count} items`
+    : `Sync failed: ${status.error}`;
+}
+
+function armedText(label, onConfirm) {
+  let timer;
+  const button = h('button', { class: 'btn', text: label });
+  button.addEventListener('click', () => {
+    if (button.dataset.armed) {
+      clearTimeout(timer);
+      onConfirm();
+      return;
+    }
+    button.dataset.armed = '1';
+    button.textContent = 'Click again to confirm';
+    timer = setTimeout(() => { delete button.dataset.armed; button.textContent = label; }, 3000);
+  });
+  return button;
+}
+
 function download(filename, text) {
   const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
   const link = h('a', { href: url, download: filename });
@@ -461,6 +487,29 @@ function renderSettings() {
     ];
   }
 
+  const syncStatus = h('div', { class: 'note', id: 'sync-status' });
+  const syncSwitch = h('input', {
+    type: 'checkbox', checked: state.settings.syncEnabled, 'aria-label': 'Sync with Firefox account',
+    onchange: async (e) => {
+      await store.saveSettings({ syncEnabled: e.target.checked });
+      await load();
+      renderSettings();
+    },
+  });
+  const syncNowButton = h('button', {
+    class: 'btn', text: 'Sync now',
+    onclick: async () => {
+      syncStatus.className = 'note';
+      syncStatus.textContent = 'Syncing…';
+      await browser.runtime.sendMessage({ action: 'sync-now' });
+    },
+  });
+  const removeSynced = armedText('Remove synced copy', async () => {
+    await browser.runtime.sendMessage({ action: 'sync-clear-remote' });
+    toast('Synced copy removed');
+  });
+  renderSyncStatus(syncStatus);
+
   $view.replaceChildren(
     h('div', { class: 'section' },
       h('div', { class: 'setting' },
@@ -468,6 +517,14 @@ function renderSettings() {
           h('div', { class: 'title', text: 'Auto sign-in' }),
           h('div', { class: 'note', text: 'Sign in right away when a page asks for a passkey and exactly one matches. With several accounts you get to pick.' })),
         h('label', { class: 'switch' }, autoSignIn, h('i')))),
+    h('div', { class: 'section' },
+      h('div', { class: 'setting' },
+        h('div', { class: 'info' },
+          h('div', { class: 'title', text: 'Sync with Firefox account' }),
+          h('div', { class: 'note', text: 'Uses Firefox Sync, end-to-end encrypted with your account. Turn on "Add-ons" in Firefox\u2019s sync settings and sign in on every device. Holds about 100 passkeys.' })),
+        h('label', { class: 'switch' }, syncSwitch, h('i'))),
+      state.settings.syncEnabled && h('div', { class: 'form-actions' }, removeSynced, syncNowButton),
+      syncStatus),
     h('div', { class: 'section' },
       h('h2', { text: 'Export' }),
       h('div', { class: 'note', text: `${state.passkeys.length} passkeys and ${state.totp.length} codes. The file is encrypted with your password — keep it safe, it contains your private keys.` }),
@@ -493,6 +550,7 @@ function render() {
 browser.storage.onChanged.addListener(async () => {
   await load();
   if (state.view === 'list') renderItems();
+  else if (state.view === 'settings') renderSyncStatus(document.getElementById('sync-status'));
 });
 
 if (state.full) {

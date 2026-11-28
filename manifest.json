@@ -25,7 +25,7 @@
     }
   ],
   "action": {
-    "default_title": "Passkeys & two-factor codes",
+    "default_title": "Better passkeys",
     "default_popup": "popup/popup.html",
     "default_icon": "icons/icon.svg"
   },
@@ -35,7 +35,7 @@
   },
   "browser_specific_settings": {
     "gecko": {
-      "id": "better-passkeys@kebabobama.dev",
+      "id": "better-passkeys@KebabObama.dev",
       "strict_min_version": "140.0",
       "data_collection_permissions": {
         "required": ["none"]

@@ -1,4 +1,5 @@
 import * as store from './lib/store.js';
+import { clearRemote, startSync, syncNow } from './lib/sync.js';
 import {
   AuthError, createAssertion, createCredential, findCandidates, parseOrigin, resolveRpId,
 } from './lib/webauthn.js';
@@ -15,6 +16,12 @@ function context(sender) {
   return { origin, hostname, crossOrigin };
 }
 
+function requireExtensionPage(sender) {
+  if (!sender.url || !sender.url.startsWith(browser.runtime.getURL(''))) {
+    throw new AuthError('SecurityError', 'Not allowed');
+  }
+}
+
 const summary = (p) => ({
   credentialId: p.credentialId,
   rpId: p.rpId,
@@ -25,6 +32,18 @@ const summary = (p) => ({
 });
 
 const handlers = {
+  async 'sync-now'(_message, sender) {
+    requireExtensionPage(sender);
+    await syncNow();
+    return {};
+  },
+
+  async 'sync-clear-remote'(_message, sender) {
+    requireExtensionPage(sender);
+    await clearRemote();
+    return {};
+  },
+
   async 'create-check'({ options }, sender) {
     const { hostname } = context(sender);
     const rpId = resolveRpId(options.rp && options.rp.id, hostname);
@@ -49,12 +68,12 @@ const handlers = {
     return { autoSignIn, candidates: candidates.map(summary) };
   },
 
-  async get({ options, credentialId }, sender) {
+  async get({ options, credentialId, userVerified }, sender) {
     const { origin, hostname, crossOrigin } = context(sender);
     const record = findCandidates(options, hostname, await store.getPasskeys())
       .find((p) => p.credentialId === credentialId);
     if (!record) throw new AuthError('NotAllowedError', 'No matching passkey');
-    const result = await createAssertion(options, origin, crossOrigin, record);
+    const result = await createAssertion(options, origin, crossOrigin, record, userVerified === true);
     await store.touchPasskey(record.credentialId);
     return result;
   },
@@ -68,3 +87,5 @@ browser.runtime.onMessage.addListener((message, sender) => {
     return { error: { name: err instanceof AuthError ? err.name : 'UnknownError', message: err.message } };
   });
 });
+
+startSync();

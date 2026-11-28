@@ -238,11 +238,16 @@
     if (lookup.error) return failure(id, lookup.error, false);
     if (lookup.passthrough) return reply(id, { passthrough: true });
 
+    // Silent mediation must never need the user, and an assertion is only silent-safe if no
+    // verification is demanded; neither case may produce a signature without an explicit choice.
+    if (mediation === 'silent') return cancelled(id);
+
     let chosen;
-    if (lookup.autoSignIn && lookup.candidates.length === 1) {
+    let confirmed = true;
+    if (lookup.autoSignIn && lookup.candidates.length === 1 && options.userVerification !== 'required') {
       chosen = lookup.candidates[0];
+      confirmed = false;
     } else {
-      if (mediation === 'silent') return cancelled(id);
       const rpName = lookup.candidates[0].rpName;
       const choice = await prompt(id, {
         title: t('signInTitle'),
@@ -258,7 +263,7 @@
       chosen = choice;
     }
 
-    const res = await send('get', { options, credentialId: chosen.credentialId });
+    const res = await send('get', { options, credentialId: chosen.credentialId, userVerified: confirmed });
     if (res.error) return failure(id, res.error, true);
     toast(t('toastSignedIn', chosen.userDisplayName || chosen.userName || chosen.rpName), false);
     reply(id, { result: res });
